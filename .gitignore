@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.env
+*.token
+oauth_token.txt
+auth.json
+**/.credentials.yaml
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
