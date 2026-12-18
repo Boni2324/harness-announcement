@@ -448,10 +448,95 @@ def find_token() -> str:
     raise RuntimeError("no GitHub token available in environment or local token file")
 
 
+def api_expect(token: str, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+    code, body = github_api(method, path, token, payload)
+    if code not in (200, 201):
+        raise RuntimeError(f"GitHub API {method} {path} failed (HTTP {code}): {str(body)[:500]}")
+    return body
+
+
+def push_via_git_data_api(repo: Path, token: str, message: str | None) -> str:
+    """Fallback when github.com:443 is unreachable but api.github.com works.
+
+    Upload only changed blobs, build a tree and a commit with the same metadata
+    as the local commit, then advance main with force disabled. No token is
+    written to Git config or disk.
+    """
+    base = f"/repos/{GITHUB_OWNER}/{repo.name}"
+    local_head = git(repo, "rev-parse", "HEAD").stdout.strip()
+    code, remote_ref = github_api("GET", base + "/git/ref/heads/main", token)
+    if code != 200:
+        raise RuntimeError(f"Git Data fallback needs an existing main for {repo.name} (HTTP {code})")
+    remote_head = remote_ref["object"]["sha"]
+    if remote_head == local_head:
+        return "up-to-date"
+    remote_commit = api_expect(token, "GET", base + f"/git/commits/{remote_head}")
+    remote_tree_sha = remote_commit["tree"]["sha"]
+    remote_tree = api_expect(token, "GET", base + f"/git/trees/{remote_tree_sha}?recursive=1")
+    if remote_tree.get("truncated"):
+        raise RuntimeError(f"remote tree too large for safe API fallback: {repo.name}")
+    old_blobs = {x["path"]: x["sha"] for x in remote_tree.get("tree", []) if x.get("type") == "blob"}
+    raw = subprocess.run(
+        ["git", "-C", str(repo), "ls-tree", "-r", "-z", "HEAD"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if raw.returncode != 0:
+        raise RuntimeError(raw.stderr.decode("utf-8", "replace"))
+    local_blobs: dict[str, tuple[str, str]] = {}
+    for item in raw.stdout.decode("utf-8").split("\0"):
+        if not item:
+            continue
+        meta, path = item.split("\t", 1)
+        mode, kind, sha = meta.split(" ", 2)
+        if kind != "blob":
+            raise RuntimeError(f"unsupported non-blob entry in API fallback: {path}")
+        local_blobs[path] = (mode, sha)
+    changes: list[dict[str, Any]] = []
+    for path, (mode, local_sha) in sorted(local_blobs.items()):
+        if old_blobs.get(path) == local_sha:
+            continue
+        content = (repo / path).read_bytes()
+        uploaded = api_expect(
+            token, "POST", base + "/git/blobs",
+            {"content": base64.b64encode(content).decode("ascii"), "encoding": "base64"},
+        )
+        changes.append({"path": path, "mode": mode, "type": "blob", "sha": uploaded["sha"]})
+    for path in sorted(set(old_blobs) - set(local_blobs)):
+        changes.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+    if not changes:
+        # Identical trees but different metadata/parent: still create the commit.
+        new_tree_sha = remote_tree_sha
+    else:
+        new_tree = api_expect(
+            token, "POST", base + "/git/trees",
+            {"base_tree": remote_tree_sha, "tree": changes},
+        )
+        new_tree_sha = new_tree["sha"]
+    local_tree_sha = git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+    if new_tree_sha != local_tree_sha:
+        raise RuntimeError(f"API tree digest differs from local Git tree for {repo.name}")
+    msg = message if message is not None else git(repo, "log", "-1", "--format=%B").stdout
+    def ident(kind: str) -> dict[str, str]:
+        return {
+            "name": git(repo, "log", "-1", "--format=%an" if kind == "author" else "%cn").stdout.strip(),
+            "email": git(repo, "log", "-1", "--format=%ae" if kind == "author" else "%ce").stdout.strip(),
+            "date": git(repo, "log", "-1", "--format=%aI" if kind == "author" else "%cI").stdout.strip(),
+        }
+    remote_new = api_expect(
+        token, "POST", base + "/git/commits",
+        {"message": msg, "tree": new_tree_sha, "parents": [remote_head], "author": ident("author"), "committer": ident("committer")},
+    )
+    if remote_new["sha"] != local_head:
+        raise RuntimeError(f"API commit digest {remote_new['sha']} differs from local {local_head} for {repo.name}; refusing divergence")
+    api_expect(token, "PATCH", base + "/git/refs/heads/main", {"sha": local_head, "force": False})
+    git(repo, "update-ref", "refs/remotes/origin/main", local_head)
+    return "pushed-via-api"
+
+
 def push_all(message: str | None = None) -> dict[str, str]:
     token = find_token()
     # Git's smart-HTTP endpoint accepts the OAuth token as a Basic password;
-    # using an ephemeral header avoids writing credentials into remote URLs.
+    # the header lives only on this child process, never in remote config.
     basic_auth = base64.b64encode(f"x-access-token:{token}".encode("ascii")).decode("ascii")
     result: dict[str, str] = {}
     for repo in REPOS:
@@ -462,27 +547,33 @@ def push_all(message: str | None = None) -> dict[str, str]:
         if remote.returncode != 0:
             result[repo.name] = "skipped: no origin"
             continue
-        proc = None
-        for attempt in range(4):
-            proc = subprocess.run(
-                [
-                    "git", "-C", str(repo),
-                    "-c", "credential.helper=",
-                    "-c", f"http.https://github.com/.extraHeader=AUTHORIZATION: basic {basic_auth}",
-                    "push", "-u", "origin", "main",
-                ],
-                text=True, encoding="utf-8", errors="replace",
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            )
-            if proc.returncode == 0:
-                break
-            if attempt < 3:
-                time.sleep(2 * (attempt + 1))
-        assert proc is not None
-        if proc.returncode != 0:
+        local_head = git(repo, "rev-parse", "HEAD").stdout.strip()
+        api_code, api_ref = github_api("GET", f"/repos/{GITHUB_OWNER}/{repo.name}/git/ref/heads/main", token)
+        api_reachable = api_code == 200
+        if api_reachable and api_ref["object"]["sha"] == local_head:
+            result[repo.name] = "up-to-date"
+            git(repo, "update-ref", "refs/remotes/origin/main", local_head)
+            continue
+        # One direct Git attempt; github.com:443 can be flaky even while the
+        # REST API is healthy, so any failure falls through to Git Data API.
+        proc = subprocess.run(
+            [
+                "git", "-C", str(repo),
+                "-c", "credential.helper=",
+                "-c", f"http.https://github.com/.extraHeader=AUTHORIZATION: basic {basic_auth}",
+                "push", "-u", "origin", "main",
+            ],
+            text=True, encoding="utf-8", errors="replace",
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        if proc.returncode == 0:
+            result[repo.name] = "pushed"
+            continue
+        try:
+            result[repo.name] = push_via_git_data_api(repo, token, message)
+        except Exception as exc:
             private = proc.stdout.replace(token, "<redacted>").replace(basic_auth, "<redacted>")
-            raise RuntimeError(f"push failed for {repo.name}:\n{private}")
-        result[repo.name] = "pushed"
+            raise RuntimeError(f"push failed for {repo.name}:\n{private}\nAPI fallback: {exc}")
     return result
 
 
