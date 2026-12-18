@@ -516,18 +516,49 @@ def push_via_git_data_api(repo: Path, token: str, message: str | None) -> str:
     if new_tree_sha != local_tree_sha:
         raise RuntimeError(f"API tree digest differs from local Git tree for {repo.name}")
     msg = message if message is not None else git(repo, "log", "-1", "--format=%B").stdout
+    # GitHub's Git Data API appends the commit-message terminator itself.
+    # Strip payload newlines so the returned commit object has the same raw
+    # message bytes as the local git commit.
+    api_msg = msg.rstrip("\n")
     def ident(kind: str) -> dict[str, str]:
+        prefix = "a" if kind == "author" else "c"
         return {
-            "name": git(repo, "log", "-1", "--format=%an" if kind == "author" else "%cn").stdout.strip(),
-            "email": git(repo, "log", "-1", "--format=%ae" if kind == "author" else "%ce").stdout.strip(),
-            "date": git(repo, "log", "-1", "--format=%aI" if kind == "author" else "%cI").stdout.strip(),
+            "name": git(repo, "log", "-1", f"--format=%{prefix}n").stdout.strip(),
+            "email": git(repo, "log", "-1", f"--format=%{prefix}e").stdout.strip(),
+            "date": git(repo, "log", "-1", f"--format=%{prefix}I").stdout.strip(),
         }
     remote_new = api_expect(
         token, "POST", base + "/git/commits",
-        {"message": msg, "tree": new_tree_sha, "parents": [remote_head], "author": ident("author"), "committer": ident("committer")},
+        {"message": api_msg, "tree": new_tree_sha, "parents": [remote_head], "author": ident("author"), "committer": ident("committer")},
     )
     if remote_new["sha"] != local_head:
-        raise RuntimeError(f"API commit digest {remote_new['sha']} differs from local {local_head} for {repo.name}; refusing divergence")
+        # The API stores the payload message verbatim, whereas local `git
+        # commit` normally ends it with one newline. Since tree, parent, author
+        # and committer are otherwise identical, test raw message terminator
+        # counts; never move the branch unless Git hashes the candidate to
+        # GitHub's exact SHA.
+        local_raw = subprocess.run(
+            ["git", "-C", str(repo), "cat-file", "commit", local_head],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        converged = False
+        if local_raw.returncode == 0:
+            base_raw = local_raw.stdout.rstrip(b"\n")
+            for extra in (0, 1, 2):
+                built = subprocess.run(
+                    ["git", "-C", str(repo), "hash-object", "-w", "-t", "commit", "--stdin"],
+                    input=base_raw + b"\n" * extra,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                if built.returncode == 0 and built.stdout.decode().strip() == remote_new["sha"]:
+                    git(repo, "update-ref", "refs/heads/main", remote_new["sha"])
+                    local_head = remote_new["sha"]
+                    converged = True
+                    break
+        if not converged:
+            raise RuntimeError(
+                f"API commit digest {remote_new['sha']} differs from local {local_head} for {repo.name}; refusing divergence"
+            )
     api_expect(token, "PATCH", base + "/git/refs/heads/main", {"sha": local_head, "force": False})
     git(repo, "update-ref", "refs/remotes/origin/main", local_head)
     return "pushed-via-api"
