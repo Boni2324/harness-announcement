@@ -1,7 +1,8 @@
 # Hidden scheduled-task entry point for the local harness archive.
 # Authentication stays outside every repository in ~/.config/harness-github/token.
 $ErrorActionPreference = 'Stop'
-$python = 'C:\Users\Boni\AppData\Local\Programs\Python\Python312\python.exe'
+$python = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
+if (-not $python) { $python = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe' }
 $logDir = Join-Path $env:USERPROFILE '.config\harness-github'
 $log = Join-Path $logDir 'sync.log'
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null

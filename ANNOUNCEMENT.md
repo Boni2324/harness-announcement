@@ -82,6 +82,8 @@ python tools/harness_sync.py sync            # 快照→提交→推送（需要
 
 认证令牌只放本机私有位置（`~/.config/harness-github/token` 或环境变量），不能放进任何仓库。自动备份只提交变化；跨设备先认证并克隆私有仓，再运行安装/恢复。GitHub 私有仓本身提供版本历史与异地副本，同步失败时不能宣称已备份。
 
+Windows 上可用隐藏的计划任务入口 `tools/auto_sync.ps1`：本机任务名 `HarnessGitHubAutoSync`，登录时及每日 12:00 执行一次；日志仅在本机 `~/.config/harness-github/sync.log`，不入库。任务运行失败不会阻止手动同步。
+
 ## 8. 变更记录
 
 - **v1.0 — 2026-12-19**：首次建立五仓结构；盘点 Codex 5 个插件、DSH 6 个插件依赖、2 个可共享 Skill；确立独立记忆、禁止凭据/原始会话入库、公告只读与最小改动规则。
