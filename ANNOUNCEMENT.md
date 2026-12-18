@@ -86,6 +86,8 @@ python tools/harness_sync.py sync            # 快照→提交→推送（需要
 
 Windows 上可用隐藏的计划任务入口 `tools/auto_sync.ps1`：本机任务名 `HarnessGitHubAutoSync`，登录时及每日 12:00 执行一次；日志仅在本机 `~/.config/harness-github/sync.log`，不入库。任务运行失败不会阻止手动同步。
 
+推送先直接走 Git HTTPS；若 `github.com:443` 临时不可达，自动回退到 GitHub Git Data API（只上传变化文件、校验远端树与本地提交一致、`force=false`，不改写历史）。令牌只在内存或受限的本机令牌文件中，不写入远端 URL、仓库文件或日志。
+
 ## 8. 变更记录
 
 - **v1.0 — 2026-12-19**：首次建立五仓结构；盘点 Codex 5 个插件、DSH 6 个插件依赖、2 个可共享 Skill；确立独立记忆、禁止凭据/原始会话入库、公告只读与最小改动规则。
