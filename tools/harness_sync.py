@@ -8,6 +8,7 @@ credentials, raw conversation databases, caches, or installed binaries.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -439,6 +440,9 @@ def find_token() -> str:
 
 def push_all(message: str | None = None) -> dict[str, str]:
     token = find_token()
+    # Git's smart-HTTP endpoint accepts the OAuth token as a Basic password;
+    # using an ephemeral header avoids writing credentials into remote URLs.
+    basic_auth = base64.b64encode(f"x-access-token:{token}".encode("ascii")).decode("ascii")
     result: dict[str, str] = {}
     for repo in REPOS:
         ensure_repo(repo)
@@ -452,14 +456,14 @@ def push_all(message: str | None = None) -> dict[str, str]:
             [
                 "git", "-C", str(repo),
                 "-c", "credential.helper=",
-                "-c", f"http.extraHeader=Authorization: Bearer {token}",
+                "-c", f"http.https://github.com/.extraHeader=AUTHORIZATION: basic {basic_auth}",
                 "push", "-u", "origin", "main",
             ],
             text=True, encoding="utf-8", errors="replace",
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         if proc.returncode != 0:
-            private = proc.stdout.replace(token, "<redacted>")
+            private = proc.stdout.replace(token, "<redacted>").replace(basic_auth, "<redacted>")
             raise RuntimeError(f"push failed for {repo.name}:\n{private}")
         result[repo.name] = "pushed"
     return result
