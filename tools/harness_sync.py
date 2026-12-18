@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.request
@@ -461,16 +462,23 @@ def push_all(message: str | None = None) -> dict[str, str]:
         if remote.returncode != 0:
             result[repo.name] = "skipped: no origin"
             continue
-        proc = subprocess.run(
-            [
-                "git", "-C", str(repo),
-                "-c", "credential.helper=",
-                "-c", f"http.https://github.com/.extraHeader=AUTHORIZATION: basic {basic_auth}",
-                "push", "-u", "origin", "main",
-            ],
-            text=True, encoding="utf-8", errors="replace",
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
+        proc = None
+        for attempt in range(4):
+            proc = subprocess.run(
+                [
+                    "git", "-C", str(repo),
+                    "-c", "credential.helper=",
+                    "-c", f"http.https://github.com/.extraHeader=AUTHORIZATION: basic {basic_auth}",
+                    "push", "-u", "origin", "main",
+                ],
+                text=True, encoding="utf-8", errors="replace",
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            if proc.returncode == 0:
+                break
+            if attempt < 3:
+                time.sleep(2 * (attempt + 1))
+        assert proc is not None
         if proc.returncode != 0:
             private = proc.stdout.replace(token, "<redacted>").replace(basic_auth, "<redacted>")
             raise RuntimeError(f"push failed for {repo.name}:\n{private}")
