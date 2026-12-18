@@ -229,6 +229,15 @@ def snapshot_skills() -> dict[str, Any]:
         "shared": shared,
         "specific": specific,
         "builtin_excluded": {"codex": builtin_codex},
+        "external_libraries": [
+            {
+                "harness": "codex",
+                "repository": "https://github.com/Boni2324/BoniSkillsCool",
+                "role": "existing Codex-specific skills library, preserved in place",
+                "archived_here": False,
+                "entry_count_documented": 16,
+            }
+        ],
     }
     dump_json(SKILLS / "catalog.json", catalog)
     return {"shared": len(shared), "codex_specific": len(specific["codex"]), "dsh_specific": len(specific["dsh"])}

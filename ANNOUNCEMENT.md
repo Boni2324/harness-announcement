@@ -1,6 +1,6 @@
 # 跨 Harness 档案与记忆公告
 
-版本：**v1.0**　生效日期：**2026-12-19**　维护者：**Boni2324**
+版本：**v1.1**　生效日期：**2026-12-19**　维护者：**Boni2324**
 
 规范地址：<https://github.com/Boni2324/harness-announcement/blob/main/ANNOUNCEMENT.md>
 
@@ -10,7 +10,7 @@
 
 按用途分仓；只有**可移植的 Skill** 跨 harness 共用，**插件按 harness 记录或备份**，**记忆按 harness 独立分仓**。凭据、会话数据库、原始日志、缓存和本机二进制永不进入存档。
 
-当前本机已识别两个 harness：**Codex**、**DSH**。以后新增 harness 不修改共享记忆（因为不存在共享记忆），只在对应类别下增加自己的命名空间或独立记忆仓库。
+当前本机接入 **Codex**、**DSH**。另有一个已经存在的 Codex 技能库 `BoniSkillsCool`，其中还保留 Claude 专用条目；尊重并保留它的原结构，不迁移、不覆盖。以后新增 harness 不修改共享记忆（因为不存在共享记忆），只在对应类别下增加自己的命名空间或独立记忆仓库。
 
 ## 2. 仓库地图
 
@@ -18,6 +18,7 @@
 |---|---|---|
 | [`harness-announcement`](https://github.com/Boni2324/harness-announcement) | Public | 本公告、规范、同步工具；不含个人数据 |
 | [`harness-skills`](https://github.com/Boni2324/harness-skills) | Private | `shared/` 共用 Skill；`codex/`、`dsh/` 各自独立的 Skill |
+| [`BoniSkillsCool`](https://github.com/Boni2324/BoniSkillsCool)（已有） | Private | 独立的 Codex 专用技能库及 Claude 专用条目；保留原安装器、历史和结构 |
 | [`harness-plugins`](https://github.com/Boni2324/harness-plugins) | Private | `codex/` 插件内容备份与清单；`dsh/` 插件清单 |
 | [`harness-memory-codex`](https://github.com/Boni2324/harness-memory-codex) | Private | 只属于 Codex 的关键记忆 |
 | [`harness-memory-dsh`](https://github.com/Boni2324/harness-memory-dsh) | Private | 只属于 DSH 的关键记忆 |
@@ -32,8 +33,9 @@
 - 一个 Skill 只有一个规范副本。优先放 `shared/`；用了特定 harness 的能力才降为该 harness 专有。不要把同一 Skill 复制三份后各自改动。
 - 安装投影：共用 Skill 从规范仓库安装到 `~/.agents/skills`（跨 harness 中立目录）、`~/.codex/skills`（Codex 可发现目录）与 `~/.dsh/skills`（DSH 用户级目录）。这些是运行副本，不作为新的规范源。
 - Codex 自带 `.system` 六项（`create-statusline`、`imagegen`、`openai-docs`、`review-agent`、`skill-creator`、`skill-installer`）由 Codex 管理，只在清单记录为内建，不复制进仓库。
+- 已有的 [`BoniSkillsCool`](https://github.com/Boni2324/BoniSkillsCool) 是独立维护的 Codex 专用技能库：`skills/` 下 16 个条目（15 个通用方法 Skill + `vb`），另有 `claude/vibe-learning/` 专用入口。它保留自己的安装脚本、版本历史和许可证；本系统把它登记为外部专有库，不在 `harness-skills` 复制出第二份，也不代替它执行安装。新 `harness-skills/codex/` 只用于未来明确归此管理的新 Codex 专有 Skill，目前为空。
 
-**v1.0 实存内容：** 共用 2 个——`prompt-master`、`qwen-image-2-1-prompter`；Codex 专有 0 个；DSH 专有 0 个。
+**v1.1 实存内容：** 新 `harness-skills` 中共用 2 个——`prompt-master`、`qwen-image-2-1-prompter`；归本仓管理的 Codex 专有 0 个；DSH 专有 0 个。另有已存在的 `BoniSkillsCool` 16 个 Codex 条目与 1 个 Claude 专用入口，原仓独立管理。
 
 ## 4. 插件：Codex 做内容备份，DSH 做可重建清单
 
@@ -87,3 +89,4 @@ Windows 上可用隐藏的计划任务入口 `tools/auto_sync.ps1`：本机任�
 ## 8. 变更记录
 
 - **v1.0 — 2026-12-19**：首次建立五仓结构；盘点 Codex 5 个插件、DSH 6 个插件依赖、2 个可共享 Skill；确立独立记忆、禁止凭据/原始会话入库、公告只读与最小改动规则。
+- **v1.1 — 2026-12-19**：登记已有 `BoniSkillsCool` 为保留原结构的 Codex 专用技能库，避免双份权威副本；补充自动同步与远端校验说明。
