@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,14 @@ PLUGINS = REPOS_ROOT / "harness-plugins"
 MEM_CODEX = REPOS_ROOT / "harness-memory-codex"
 MEM_DSH = REPOS_ROOT / "harness-memory-dsh"
 REPOS = [ANNOUNCEMENT, SKILLS, PLUGINS, MEM_CODEX, MEM_DSH]
+GITHUB_OWNER = "Boni2324"
+REMOTE_POLICIES = {
+    "harness-announcement": (False, "Cross-harness archive governance and announcement"),
+    "harness-skills": (True, "Shared and harness-specific agent skills"),
+    "harness-plugins": (True, "Harness plugin snapshots and reconstruction manifests"),
+    "harness-memory-codex": (True, "Independent curated memory for Codex"),
+    "harness-memory-dsh": (True, "Independent curated memory for DSH"),
+}
 
 HOME = Path(os.environ.get("HARNESS_USER_HOME", str(Path.home()))).resolve()
 
@@ -241,13 +251,12 @@ def snapshot_codex_plugins() -> dict[str, Any]:
     )
 
     cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-    if set(cfg) != {"marketplaces", "plugins"}:
-        raise ValueError("Codex config contains unexpected sections; refusing to emit a partial template")
-    markets = cfg["marketplaces"]
-    plugins_cfg = cfg["plugins"]
-    if set(markets) != {"openai-primary-runtime"}:
-        raise ValueError("unexpected Codex marketplace set")
-    market = markets["openai-primary-runtime"]
+    # Other Codex settings may contain credentials or unrelated profiles. Only
+    # read the two known official-runtime sections and rebuild from allow-listed
+    # values; never copy unknown config text into the archive.
+    markets = cfg.get("marketplaces", {})
+    plugins_cfg = cfg.get("plugins", {})
+    market = markets.get("openai-primary-runtime", {})
     if market.get("source_type") != "local" or not str(market.get("source", "")).endswith("openai-primary-runtime"):
         raise ValueError("unexpected Codex primary runtime marketplace source")
     template_lines = [
@@ -262,7 +271,7 @@ def snapshot_codex_plugins() -> dict[str, Any]:
     for plugin_id, settings in sorted(plugins_cfg.items()):
         name, _, marketplace = plugin_id.partition("@")
         if marketplace != "openai-primary-runtime":
-            raise ValueError(f"unexpected plugin marketplace: {plugin_id}")
+            continue
         enabled = settings.get("enabled") is True
         if enabled:
             enabled_names.add(name)
@@ -456,6 +465,76 @@ def push_all(message: str | None = None) -> dict[str, str]:
     return result
 
 
+def github_api(method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> tuple[int, Any]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "harness-sync-local-archive",
+    }
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request("https://api.github.com" + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=40) as response:
+            raw = response.read().decode("utf-8")
+            return response.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "replace")
+        try:
+            body = json.loads(raw)
+        except Exception:
+            body = {"message": raw[:300]}
+        return exc.code, body
+
+
+def bootstrap_remote() -> dict[str, Any]:
+    """Create only missing repositories, attach remotes, then push local mains.
+
+    Refuses to overwrite a non-empty repository or to change repository
+    visibility. Safe to rerun after a partial network failure.
+    """
+    token = find_token()
+    code, user = github_api("GET", "/user", token)
+    if code != 200 or not isinstance(user, dict):
+        raise RuntimeError(f"GitHub authentication failed (HTTP {code}): {user}")
+    login = user.get("login")
+    if str(login).lower() != GITHUB_OWNER.lower():
+        raise RuntimeError(f"authenticated as {login}, expected {GITHUB_OWNER}; refusing to publish under an unplanned owner")
+    report: dict[str, Any] = {"owner": login, "repositories": {}, "push": {}}
+    for repo in REPOS:
+        name = repo.name
+        private, description = REMOTE_POLICIES[name]
+        code, existing = github_api("GET", f"/repos/{login}/{name}", token)
+        if code == 404:
+            code, created = github_api(
+                "POST", "/user/repos", token,
+                {"name": name, "description": description, "private": private, "has_issues": False, "has_wiki": False, "auto_init": False},
+            )
+            if code not in (200, 201):
+                raise RuntimeError(f"failed to create {name} (HTTP {code}): {created}")
+            report["repositories"][name] = {"action": "created", "private": created.get("private"), "url": created.get("html_url")}
+        elif code == 200:
+            if existing.get("private") != private:
+                raise RuntimeError(f"{name} exists with private={existing.get('private')}, expected {private}; refusing visibility change")
+            code_c, commits = github_api("GET", f"/repos/{login}/{name}/commits?per_page=1", token)
+            if code_c == 200 and isinstance(commits, list) and commits:
+                raise RuntimeError(f"{name} already has commits; refusing to overwrite unrelated history")
+            if code_c not in (200, 409):
+                raise RuntimeError(f"cannot inspect existing {name} history (HTTP {code_c}): {commits}")
+            report["repositories"][name] = {"action": "existing-empty", "private": existing.get("private"), "url": existing.get("html_url")}
+        else:
+            raise RuntimeError(f"cannot inspect {name} (HTTP {code}): {existing}")
+        url = f"https://github.com/{login}/{name}.git"
+        git(repo, "remote", "remove", "origin", check=False)
+        git(repo, "remote", "add", "origin", url)
+        report["repositories"][name]["remote"] = url
+    report["push"] = push_all()
+    return report
+
+
 def status() -> dict[str, Any]:
     rows: dict[str, Any] = {}
     for repo in REPOS:
@@ -477,6 +556,7 @@ def main() -> int:
     sub.add_parser("install-skills", help="install shared skills into local harnesses")
     sub.add_parser("sync-local", help="refresh the local announcement copy")
     sub.add_parser("status", help="show repository state")
+    sub.add_parser("bootstrap", help="create planned GitHub repositories, set origins and push")
     p_sync = sub.add_parser("sync", help="snapshot, commit and push all repositories")
     p_sync.add_argument("--message", default="snapshot: refresh harness archives")
     args = parser.parse_args()
@@ -497,6 +577,9 @@ def main() -> int:
         return 0
     if args.command == "status":
         print(json.dumps(status(), ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "bootstrap":
+        print(json.dumps(bootstrap_remote(), ensure_ascii=False, indent=2))
         return 0
     if args.command == "sync":
         snap = {
